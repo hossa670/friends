@@ -499,4 +499,112 @@ public class MainActivity extends Activity {
             btn.setText("ابدأ الموقع الوهمي");
             btn.setBackground(makeRoundedBg(Color.parseColor("#1A73E8"), dp(24), 0, 0));
         } else {
-            statusTitle.setText("موقعي الحالي (الوضع العادي)")
+            statusTitle.setText("موقعي الحالي (الوضع العادي)");
+            statusTitle.setTextColor(Color.parseColor("#202124"));
+            info.setText("اضغط على أي مكان على الخريطة لتحديد موقع وهمي");
+            btn.setText("ابدأ الموقع الوهمي");
+            btn.setBackground(makeRoundedBg(Color.parseColor("#1A73E8"), dp(24), 0, 0));
+        }
+    }
+
+    // دائرة زرقاء لمكانك الحقيقي زي خرائط جوجل
+    private Bitmap createBlueDotBitmap() {
+        int size = dp(32);
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        float center = size / 2f;
+
+        p.setColor(Color.parseColor("#381A73E8"));
+        c.drawCircle(center, center, dp(15), p);
+
+        p.setColor(Color.WHITE);
+        c.drawCircle(center, center, dp(9), p);
+
+        p.setColor(Color.parseColor("#1A73E8"));
+        c.drawCircle(center, center, dp(6.5f), p);
+
+        return bmp;
+    }
+
+    // مثلث/مؤشر أحمر واضح لتحديد الموقع الوهمي
+    private BitmapDrawable createRedTrianglePinDrawable() {
+        int w = dp(32);
+        int h = dp(36);
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+
+        Path tri = new Path();
+        tri.moveTo(w / 2f, h - dp(2));
+        tri.lineTo(dp(3), dp(5));
+        tri.lineTo(w - dp(3), dp(5));
+        tri.close();
+
+        Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
+        border.setStyle(Paint.Style.STROKE);
+        border.setStrokeWidth(dp(3));
+        border.setColor(Color.WHITE);
+        border.setStrokeJoin(Paint.Join.ROUND);
+        c.drawPath(tri, border);
+
+        Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        fill.setStyle(Paint.Style.FILL);
+        fill.setColor(Color.parseColor("#EA4335"));
+        c.drawPath(tri, fill);
+
+        Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+        dot.setColor(Color.WHITE);
+        c.drawCircle(w / 2f, dp(13), dp(3.5f), dot);
+
+        return new BitmapDrawable(getResources(), bmp);
+    }
+
+    private GradientDrawable makeRoundedBg(int fillColor, int radius, int strokeColor, int strokeWidth) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fillColor);
+        d.setCornerRadius(radius);
+        if (strokeWidth > 0) d.setStroke(strokeWidth, strokeColor);
+        return d;
+    }
+
+    private GradientDrawable makeTopRoundedBg(int fillColor, int radius) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fillColor);
+        d.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0});
+        return d;
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private int dp(float v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (!MockService.isActive) {
+            enableRealLocationTracking();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        map.onResume();
+        MockService.stateListener = this::syncWithServiceState;
+        syncWithServiceState();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        MockService.stateListener = null;
+        map.onPause();
+        if (myLocationOverlay != null) {
+            myLocationOverlay.disableMyLocation();
+        }
+    }
+}
