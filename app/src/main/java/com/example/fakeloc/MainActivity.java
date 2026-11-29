@@ -2,29 +2,35 @@ package com.example.fakeloc;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.AppOpsManager;
+import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.location.Location;
+import android.location.LocationManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.net.URLEncoder;
-import java.util.Locale;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.osmdroid.config.Configuration;
@@ -32,58 +38,81 @@ import org.osmdroid.events.MapEventsReceiver;
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase;
 import org.osmdroid.util.GeoPoint;
 import org.osmdroid.util.MapTileIndex;
+import org.osmdroid.views.CustomZoomButtonsController;
 import org.osmdroid.views.MapView;
 import org.osmdroid.views.overlay.MapEventsOverlay;
 import org.osmdroid.views.overlay.Marker;
+import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider;
+import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.util.Locale;
 
 public class MainActivity extends Activity {
-    MapView map;
-    Marker marker;
-    GeoPoint sel = new GeoPoint(30.0444, 31.2357);
-    boolean running = false;
-    boolean isSatellite = false;
-    Button btn;
-    Button mapTypeBtn;
-    TextView info;
-    EditText box;
-    OnlineTileSourceBase streetTiles;
-    OnlineTileSourceBase satelliteTiles;
+    private MapView map;
+    private Marker marker;
+    private MyLocationNewOverlay myLocationOverlay;
+    private GeoPoint sel = null;
+    private boolean satelliteMode = false;
+
+    private Button btn;
+    private TextView statusTitle;
+    private TextView info;
+    private EditText searchBox;
+    private TextView layerBtn;
+
+    private OnlineTileSourceBase googleNormal;
+    private OnlineTileSourceBase googleSatellite;
 
     @Override
     protected void onCreate(Bundle s) {
         super.onCreate(s);
 
-        Configuration.getInstance().load(this, getSharedPreferences("map_prefs", 0));
-        Configuration.getInstance().setUserAgentValue("MapNavigator/1.3");
-        File mapBase = new File(getCacheDir(), "map_cache");
-        File mapTiles = new File(mapBase, "tiles");
-        mapTiles.mkdirs();
-        Configuration.getInstance().setOsmdroidBasePath(mapBase);
-        Configuration.getInstance().setOsmdroidTileCache(mapTiles);
+        Configuration.getInstance().load(this, getSharedPreferences("osm", 0));
+        Configuration.getInstance().setUserAgentValue("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36");
 
-        if (Build.VERSION.SDK_INT >= 23) {
-            String[] perms = Build.VERSION.SDK_INT >= 33
-                    ? new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.POST_NOTIFICATIONS}
-                    : new String[]{Manifest.permission.ACCESS_FINE_LOCATION};
-            requestPermissions(perms, 1);
+        if (Build.VERSION.SDK_INT >= 21) {
+            getWindow().setStatusBarColor(Color.parseColor("#FFFFFF"));
+            if (Build.VERSION.SDK_INT >= 23) {
+                getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+            }
         }
 
-        streetTiles = createGoogleTileSource("GoogleStreets", "m");
-        satelliteTiles = createGoogleTileSource("GoogleSatellite", "y");
+        requestNeededPermissions();
+
+        googleNormal = createGoogleTileSource("GoogleMapsAR", "m");
+        googleSatellite = createGoogleTileSource("GoogleSatelliteAR", "y");
 
         FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#F1F3F4"));
+
+        // 1. الخريطة بواجهة خرائط جوجل المحدثة
         map = new MapView(this);
-        map.setTileSource(streetTiles);
-        map.setUseDataConnection(true);
-        map.setTilesScaledToDpi(true);
+        map.setTileSource(googleNormal);
         map.setMultiTouchControls(true);
-        map.getController().setZoom(14.0);
-        map.getController().setCenter(sel);
+        map.setTilesScaledToDpi(true);
+        map.getZoomController().setVisibility(CustomZoomButtonsController.Visibility.NEVER);
+        map.getController().setZoom(16.0);
+        map.getController().setCenter(new GeoPoint(30.0444, 31.2357));
         root.addView(map, new FrameLayout.LayoutParams(-1, -1));
 
+        // 2. النقطة الزرقاء لمكانك الحقيقي (تشتغل تلقائياً وقت ما الوهمي مقفول)
+        GpsMyLocationProvider provider = new GpsMyLocationProvider(this);
+        provider.addLocationSource(LocationManager.NETWORK_PROVIDER);
+        myLocationOverlay = new MyLocationNewOverlay(provider, map);
+        myLocationOverlay.setDrawAccuracyEnabled(true);
+        map.getOverlays().add(myLocationOverlay);
+
+        // 3. دبوس اختيار الموقع الوهمي (شكل دبوس جوجل الأحمر)
         marker = new Marker(map);
         marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM);
-        marker.setPosition(sel);
+        marker.setIcon(createGooglePinDrawable());
+        marker.setEnabled(false);
+
         map.getOverlays().add(new MapEventsOverlay(new MapEventsReceiver() {
             @Override
             public boolean singleTapConfirmedHelper(GeoPoint p) {
@@ -93,257 +122,310 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean longPressHelper(GeoPoint p) {
-                return false;
+                select(p, false);
+                return true;
             }
         }));
         map.getOverlays().add(marker);
 
-        mapTypeBtn = new Button(this);
-        mapTypeBtn.setText("قمر صناعي");
-        mapTypeBtn.setOnClickListener(v -> toggleMapType());
-        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(-2, -2);
-        topLp.gravity = Gravity.TOP | Gravity.END;
-        topLp.setMargins(24, 48, 24, 24);
-        root.addView(mapTypeBtn, topLp);
+        // 4. شريط البحث العلوي (نفس تصميم شريط بحث خرائط جوجل)
+        LinearLayout searchBar = new LinearLayout(this);
+        searchBar.setOrientation(LinearLayout.HORIZONTAL);
+        searchBar.setGravity(Gravity.CENTER_VERTICAL);
+        searchBar.setPadding(dp(16), dp(6), dp(10), dp(6));
+        searchBar.setBackground(makeRoundedBg(Color.WHITE, dp(28), Color.parseColor("#DADCE0"), dp(1)));
+        searchBar.setElevation(dp(6));
 
+        searchBox = new EditText(this);
+        searchBox.setHint("ابحث هنا أو الصق إحداثيات...");
+        searchBox.setSingleLine(true);
+        searchBox.setBackground(null);
+        searchBox.setTextColor(Color.parseColor("#202124"));
+        searchBox.setHintTextColor(Color.parseColor("#70757A"));
+        searchBox.setTextSize(15);
+        searchBox.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchBox.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                performSearch();
+                return true;
+            }
+            return false;
+        });
+
+        LinearLayout.LayoutParams searchBoxLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        searchBar.addView(searchBox, searchBoxLp);
+
+        TextView goBtn = new TextView(this);
+        goBtn.setText("بحث");
+        goBtn.setTextColor(Color.parseColor("#1A73E8"));
+        goBtn.setTypeface(null, Typeface.BOLD);
+        goBtn.setTextSize(14);
+        goBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
+        goBtn.setOnClickListener(v -> performSearch());
+        searchBar.addView(goBtn);
+
+        FrameLayout.LayoutParams searchLp = new FrameLayout.LayoutParams(-1, -2);
+        searchLp.gravity = Gravity.TOP;
+        searchLp.setMargins(dp(14), dp(14), dp(14), 0);
+        root.addView(searchBar, searchLp);
+
+        // 5. زر الطبقات الدائري (خريطة عادية / قمر صناعي)
+        layerBtn = new TextView(this);
+        layerBtn.setText("قمر");
+        layerBtn.setGravity(Gravity.CENTER);
+        layerBtn.setTextColor(Color.parseColor("#3C4043"));
+        layerBtn.setTextSize(12);
+        layerBtn.setTypeface(null, Typeface.BOLD);
+        layerBtn.setBackground(makeRoundedBg(Color.WHITE, dp(24), Color.parseColor("#E0E0E0"), dp(1)));
+        layerBtn.setElevation(dp(6));
+        layerBtn.setOnClickListener(v -> toggleMapLayer());
+
+        FrameLayout.LayoutParams layerLp = new FrameLayout.LayoutParams(dp(48), dp(48));
+        layerLp.gravity = Gravity.TOP | Gravity.END;
+        layerLp.setMargins(0, dp(76), dp(14), 0);
+        root.addView(layerBtn, layerLp);
+
+        // 6. زر "موقعي" الدائري (زي خرائط جوجل)
+        TextView myLocBtn = new TextView(this);
+        myLocBtn.setText("◎");
+        myLocBtn.setGravity(Gravity.CENTER);
+        myLocBtn.setTextColor(Color.parseColor("#1A73E8"));
+        myLocBtn.setTextSize(22);
+        myLocBtn.setBackground(makeRoundedBg(Color.WHITE, dp(26), Color.parseColor("#E0E0E0"), dp(1)));
+        myLocBtn.setElevation(dp(6));
+        myLocBtn.setOnClickListener(v -> moveToRealLocation());
+
+        FrameLayout.LayoutParams myLocLp = new FrameLayout.LayoutParams(dp(52), dp(52));
+        myLocLp.gravity = Gravity.BOTTOM | Gravity.END;
+        myLocLp.setMargins(0, 0, dp(14), dp(156));
+        root.addView(myLocBtn, myLocLp);
+
+        // 7. الكارت السفلي (تصميم Bottom Sheet بتاع خرائط جوجل)
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackgroundColor(Color.WHITE);
-        panel.setPadding(28, 20, 28, 28);
+        panel.setPadding(dp(18), dp(10), dp(18), dp(18));
+        panel.setBackground(makeTopRoundedBg(Color.WHITE, dp(22)));
+        panel.setElevation(dp(10));
+
+        View handle = new View(this);
+        handle.setBackground(makeRoundedBg(Color.parseColor("#DADCE0"), dp(3), 0, 0));
+        LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(dp(38), dp(4));
+        handleLp.gravity = Gravity.CENTER_HORIZONTAL;
+        handleLp.bottomMargin = dp(10);
+        panel.addView(handle, handleLp);
+
+        statusTitle = new TextView(this);
+        statusTitle.setTextColor(Color.parseColor("#202124"));
+        statusTitle.setTextSize(15);
+        statusTitle.setTypeface(null, Typeface.BOLD);
+        statusTitle.setText("موقعي الحالي (الوضع العادي)");
+        panel.addView(statusTitle);
 
         info = new TextView(this);
-        info.setTextColor(Color.BLACK);
-        info.setTextSize(15);
-
-        box = new EditText(this);
-        box.setHint("اكتب اسم المكان أو الإحداثيات (lat, lon)");
-        box.setSingleLine(true);
-        box.setTextColor(Color.BLACK);
-        box.setHintTextColor(Color.GRAY);
-
-        LinearLayout actionsRow = new LinearLayout(this);
-        actionsRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams btnWeight = new LinearLayout.LayoutParams(0, -2, 1f);
-
-        Button go = new Button(this);
-        go.setText("بحث");
-        go.setOnClickListener(v -> searchOrGo());
-        actionsRow.addView(go, btnWeight);
-
-        Button saveBtn = new Button(this);
-        saveBtn.setText("حفظ");
-        saveBtn.setOnClickListener(v -> promptSaveFavorite());
-        actionsRow.addView(saveBtn, btnWeight);
-
-        Button favBtn = new Button(this);
-        favBtn.setText("المفضلة");
-        favBtn.setOnClickListener(v -> showFavorites());
-        actionsRow.addView(favBtn, btnWeight);
+        info.setTextColor(Color.parseColor("#5F6368"));
+        info.setTextSize(13);
+        info.setPadding(0, dp(2), 0, dp(12));
+        info.setText("اضغط على أي مكان على الخريطة لتحديد موقع وهمي");
+        panel.addView(info);
 
         btn = new Button(this);
-        btn.setText("تثبيت الموقع");
+        btn.setAllCaps(false);
+        btn.setTextColor(Color.WHITE);
+        btn.setTextSize(15);
+        btn.setTypeface(null, Typeface.BOLD);
         btn.setOnClickListener(v -> toggle());
-
-        panel.addView(info);
-        panel.addView(box);
-        panel.addView(actionsRow);
-        panel.addView(btn);
+        panel.addView(btn, new LinearLayout.LayoutParams(-1, dp(48)));
 
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2);
         lp.gravity = Gravity.BOTTOM;
         root.addView(panel, lp);
+
         setContentView(root);
-        select(sel, false);
+
+        syncWithServiceState();
+        if (!MockService.isActive) {
+            enableRealLocationTracking();
+        }
     }
 
-    OnlineTileSourceBase createGoogleTileSource(String name, String layer) {
-        return new OnlineTileSourceBase(
-                name,
-                0, 20, 256, ".png",
-                new String[]{
-                        "https://mt0.google.com/vt/lyrs=" + layer + "&hl=ar&x=",
-                        "https://mt1.google.com/vt/lyrs=" + layer + "&hl=ar&x=",
-                        "https://mt2.google.com/vt/lyrs=" + layer + "&hl=ar&x=",
-                        "https://mt3.google.com/vt/lyrs=" + layer + "&hl=ar&x="
-                }) {
+    private OnlineTileSourceBase createGoogleTileSource(String name, final String lyrs) {
+        String[] urls = {
+                "https://mt0.google.com/vt/lyrs=" + lyrs + "&hl=ar&",
+                "https://mt1.google.com/vt/lyrs=" + lyrs + "&hl=ar&",
+                "https://mt2.google.com/vt/lyrs=" + lyrs + "&hl=ar&",
+                "https://mt3.google.com/vt/lyrs=" + lyrs + "&hl=ar&"
+        };
+        return new OnlineTileSourceBase(name, 1, 20, 256, ".png", urls) {
             @Override
             public String getTileURLString(long pMapTileIndex) {
                 return getBaseUrl()
-                        + MapTileIndex.getX(pMapTileIndex)
+                        + "x=" + MapTileIndex.getX(pMapTileIndex)
                         + "&y=" + MapTileIndex.getY(pMapTileIndex)
                         + "&z=" + MapTileIndex.getZoom(pMapTileIndex);
             }
         };
     }
 
-    void toggleMapType() {
-        isSatellite = !isSatellite;
-        if (isSatellite) {
-            map.setTileSource(satelliteTiles);
-            mapTypeBtn.setText("شوارع");
-        } else {
-            map.setTileSource(streetTiles);
-            mapTypeBtn.setText("قمر صناعي");
+    private void requestNeededPermissions() {
+        if (Build.VERSION.SDK_INT >= 23) {
+            String[] perms = Build.VERSION.SDK_INT >= 33
+                    ? new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.POST_NOTIFICATIONS}
+                    : new String[]{Manifest.permission.ACCESS_FINE_LOCATION};
+            requestPermissions(perms, 1);
         }
+    }
+
+    private boolean hasLocationPermission() {
+        return Build.VERSION.SDK_INT < 23
+                || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void enableRealLocationTracking() {
+        if (!hasLocationPermission()) return;
+        myLocationOverlay.enableMyLocation();
+        myLocationOverlay.enableFollowLocation();
+
+        GeoPoint last = getLastRealLocation();
+        if (last != null) {
+            map.getController().setZoom(16.5);
+            map.getController().setCenter(last);
+        }
+
+        myLocationOverlay.runOnFirstFix(() -> runOnUiThread(() -> {
+            if (!MockService.isActive && sel == null) {
+                GeoPoint myLoc = myLocationOverlay.getMyLocation();
+                if (myLoc != null) {
+                    map.getController().animateTo(myLoc, 16.5, 600L);
+                }
+            }
+        }));
+    }
+
+    private GeoPoint getLastRealLocation() {
+        if (!hasLocationPermission()) return null;
+        try {
+            LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            Location best = null;
+            for (String p : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) {
+                try {
+                    Location l = lm.getLastKnownLocation(p);
+                    if (l != null && (best == null || l.getTime() > best.getTime())) {
+                        best = l;
+                    }
+                } catch (Exception ignored) {}
+            }
+            if (best != null) {
+                return new GeoPoint(best.getLatitude(), best.getLongitude());
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private void moveToRealLocation() {
+        if (MockService.isActive) {
+            GeoPoint p = new GeoPoint(MockService.currentLat, MockService.currentLon);
+            map.getController().animateTo(p, 16.5, 500L);
+            return;
+        }
+        if (!hasLocationPermission()) {
+            requestNeededPermissions();
+            return;
+        }
+        myLocationOverlay.enableMyLocation();
+        myLocationOverlay.enableFollowLocation();
+        GeoPoint loc = myLocationOverlay.getMyLocation();
+        if (loc == null) loc = getLastRealLocation();
+        if (loc != null) {
+            map.getController().animateTo(loc, 16.5, 500L);
+        } else {
+            Toast.makeText(this, "جاري تحديد موقعك الحقيقي...", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void toggleMapLayer() {
+        satelliteMode = !satelliteMode;
+        map.setTileSource(satelliteMode ? googleSatellite : googleNormal);
+        layerBtn.setText(satelliteMode ? "عادي" : "قمر");
         map.invalidate();
     }
 
-    void searchOrGo() {
-        String q = box.getText().toString().trim();
-        if (q.isEmpty()) {
-            Toast.makeText(this, "اكتب اسم مكان أو إحداثيات", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        String[] parts = q.split("[,،\\s]+");
-        if (parts.length == 2) {
-            try {
-                double lat = Double.parseDouble(parts[0]);
-                double lon = Double.parseDouble(parts[1]);
-                if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
-                    select(new GeoPoint(lat, lon), true);
-                    map.getController().setZoom(16.0);
-                    return;
-                }
-            } catch (NumberFormatException ignored) {
+    private void performSearch() {
+        String q = searchBox.getText().toString().trim();
+        if (q.isEmpty()) return;
+
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null) imm.hideSoftInputFromWindow(searchBox.getWindowToken(), 0);
+
+        // محاولة قراءة إحداثيات مباشرة
+        try {
+            String[] a = q.split("[,،\\s]+");
+            if (a.length >= 2) {
+                double lat = Double.parseDouble(a[0]);
+                double lon = Double.parseDouble(a[1]);
+                select(new GeoPoint(lat, lon), true);
+                return;
             }
-        }
+        } catch (Exception ignored) {}
+
+        // البحث باسم المكان في الخلفية
         Toast.makeText(this, "جاري البحث...", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
-            HttpURLConnection conn = null;
             try {
                 String urlStr = "https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=ar&q="
                         + URLEncoder.encode(q, "UTF-8");
-                conn = (HttpURLConnection) new URL(urlStr).openConnection();
-                conn.setRequestMethod("GET");
-                conn.setRequestProperty("User-Agent", "MapNavigator/1.3");
-                conn.setConnectTimeout(10000);
-                conn.setReadTimeout(10000);
-                BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
+                HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                conn.setRequestProperty("User-Agent", "HossaMapsApp/2.0");
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+
+                BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
                 StringBuilder sb = new StringBuilder();
                 String line;
                 while ((line = br.readLine()) != null) sb.append(line);
                 br.close();
+
                 JSONArray arr = new JSONArray(sb.toString());
                 if (arr.length() > 0) {
                     JSONObject obj = arr.getJSONObject(0);
-                    double lat = obj.getDouble("lat");
-                    double lon = obj.getDouble("lon");
-                    String name = obj.optString("display_name", q);
-                    runOnUiThread(() -> {
-                        select(new GeoPoint(lat, lon), true);
-                        map.getController().setZoom(16.0);
-                        Toast.makeText(this, name, Toast.LENGTH_SHORT).show();
-                    });
+                    double lat = Double.parseDouble(obj.getString("lat"));
+                    double lon = Double.parseDouble(obj.getString("lon"));
+                    runOnUiThread(() -> select(new GeoPoint(lat, lon), true));
                 } else {
                     runOnUiThread(() -> Toast.makeText(this, "لم يتم العثور على المكان", Toast.LENGTH_SHORT).show());
                 }
             } catch (Exception e) {
                 runOnUiThread(() -> Toast.makeText(this, "تأكد من الاتصال بالإنترنت", Toast.LENGTH_SHORT).show());
-            } finally {
-                if (conn != null) conn.disconnect();
             }
         }).start();
     }
 
-    JSONArray getFavorites() {
-        try {
-            SharedPreferences prefs = getSharedPreferences("map_prefs", 0);
-            return new JSONArray(prefs.getString("favorites", "[]"));
-        } catch (Exception e) {
-            return new JSONArray();
-        }
-    }
-
-    void saveFavorites(JSONArray arr) {
-        getSharedPreferences("map_prefs", 0).edit().putString("favorites", arr.toString()).apply();
-    }
-
-    void promptSaveFavorite() {
-        EditText nameInput = new EditText(this);
-        nameInput.setHint("اكتب اسم للمكان (مثال: البيت، الشغل)");
-        new AlertDialog.Builder(this)
-                .setTitle("حفظ المكان في المفضلة")
-                .setView(nameInput)
-                .setPositiveButton("حفظ", (d, w) -> {
-                    String name = nameInput.getText().toString().trim();
-                    if (name.isEmpty()) {
-                        name = String.format(Locale.US, "%.4f, %.4f", sel.getLatitude(), sel.getLongitude());
-                    }
-                    try {
-                        JSONArray arr = getFavorites();
-                        JSONObject item = new JSONObject();
-                        item.put("name", name);
-                        item.put("lat", sel.getLatitude());
-                        item.put("lon", sel.getLongitude());
-                        arr.put(item);
-                        saveFavorites(arr);
-                        Toast.makeText(this, "تم الحفظ في المفضلة", Toast.LENGTH_SHORT).show();
-                    } catch (Exception ignored) {
-                    }
-                })
-                .setNegativeButton("إلغاء", null)
-                .show();
-    }
-
-    void showFavorites() {
-        JSONArray arr = getFavorites();
-        if (arr.length() == 0) {
-            Toast.makeText(this, "المفضلة فاضية حالياً", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        String[] names = new String[arr.length()];
-        for (int i = 0; i < arr.length(); i++) {
-            JSONObject item = arr.optJSONObject(i);
-            names[i] = item != null ? item.optString("name", "مكان " + (i + 1)) : "مكان " + (i + 1);
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("الأماكن المفضلة")
-                .setItems(names, (d, which) -> {
-                    JSONObject item = arr.optJSONObject(which);
-                    if (item != null) {
-                        select(new GeoPoint(item.optDouble("lat"), item.optDouble("lon")), true);
-                        map.getController().setZoom(16.0);
-                    }
-                })
-                .setNeutralButton("حذف مكان", (d, w) -> showDeleteFavorite(arr, names))
-                .setNegativeButton("إغلاق", null)
-                .show();
-    }
-
-    void showDeleteFavorite(JSONArray arr, String[] names) {
-        new AlertDialog.Builder(this)
-                .setTitle("اختر المكان لحذفه")
-                .setItems(names, (d, which) -> {
-                    JSONArray updated = new JSONArray();
-                    for (int i = 0; i < arr.length(); i++) {
-                        if (i != which) updated.put(arr.opt(i));
-                    }
-                    saveFavorites(updated);
-                    Toast.makeText(this, "تم الحذف", Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("إلغاء", null)
-                .show();
-    }
-
-    void select(GeoPoint p, boolean center) {
+    private void select(GeoPoint p, boolean center) {
         sel = p;
+        myLocationOverlay.disableFollowLocation();
         marker.setPosition(p);
-        if (center) map.getController().animateTo(p);
-        info.setText(String.format(Locale.US, "%.6f, %.6f", p.getLatitude(), p.getLongitude()));
+        marker.setEnabled(true);
+        if (center) {
+            map.getController().animateTo(p, 16.5, 500L);
+        }
         map.invalidate();
-        if (running) sendStart();
+
+        if (MockService.isActive) {
+            sendStart();
+        }
+        updateBottomUI();
     }
 
-    boolean mockAllowed() {
+    private boolean mockAllowed() {
         try {
             AppOpsManager ops = (AppOpsManager) getSystemService(APP_OPS_SERVICE);
-            return ops.checkOp(AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), getPackageName()) == AppOpsManager.MODE_ALLOWED;
+            return ops.checkOp(AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), getPackageName())
+                    == AppOpsManager.MODE_ALLOWED;
         } catch (Exception e) {
             return false;
         }
     }
 
-    void sendStart() {
+    private void sendStart() {
         Intent i = new Intent(this, MockService.class);
         i.putExtra("lat", sel.getLatitude());
         i.putExtra("lon", sel.getLongitude());
@@ -351,25 +433,123 @@ public class MainActivity extends Activity {
         else startService(i);
     }
 
-    void toggle() {
-        if (!running) {
+    private void toggle() {
+        if (!MockService.isActive) {
             if (!mockAllowed()) {
-                Toast.makeText(this, "فعّل خيارات المطور واختار تطبيق الخرائط في Select mock location app", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "فعّل خيارات المطور واختار التطبيق ده في تطبيق الموقع الوهمي", Toast.LENGTH_LONG).show();
                 try {
                     startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
-                } catch (Exception ignored) {
-                }
+                } catch (Exception ignored) {}
                 return;
             }
+            if (sel == null) {
+                sel = new GeoPoint(map.getMapCenter().getLatitude(), map.getMapCenter().getLongitude());
+                marker.setPosition(sel);
+                marker.setEnabled(true);
+            }
+            myLocationOverlay.disableFollowLocation();
             sendStart();
-            running = true;
-            btn.setText("إيقاف التثبيت");
+            MockService.isActive = true;
+            MockService.currentLat = sel.getLatitude();
+            MockService.currentLon = sel.getLongitude();
+            updateBottomUI();
         } else {
             Intent i = new Intent(this, MockService.class);
             i.setAction("STOP");
             startService(i);
-            running = false;
-            btn.setText("تثبيت الموقع");
+            MockService.isActive = false;
+            sel = null;
+            marker.setEnabled(false);
+            map.invalidate();
+            enableRealLocationTracking();
+            updateBottomUI();
+        }
+    }
+
+    private void syncWithServiceState() {
+        if (MockService.isActive) {
+            sel = new GeoPoint(MockService.currentLat, MockService.currentLon);
+            myLocationOverlay.disableFollowLocation();
+            marker.setPosition(sel);
+            marker.setEnabled(true);
+            map.getController().setCenter(sel);
+        }
+        updateBottomUI();
+    }
+
+    private void updateBottomUI() {
+        if (MockService.isActive && sel != null) {
+            statusTitle.setText("الموقع الوهمي نشط الآن");
+            statusTitle.setTextColor(Color.parseColor("#188038"));
+            info.setText(String.format(Locale.US, "%.6f, %.6f", sel.getLatitude(), sel.getLongitude()));
+            btn.setText("إيقاف الموقع الوهمي");
+            btn.setBackground(makeRoundedBg(Color.parseColor("#D93025"), dp(24), 0, 0));
+        } else if (sel != null) {
+            statusTitle.setText("الموقع المحدد");
+            statusTitle.setTextColor(Color.parseColor("#202124"));
+            info.setText(String.format(Locale.US, "%.6f, %.6f", sel.getLatitude(), sel.getLongitude()));
+            btn.setText("ابدأ الموقع الوهمي");
+            btn.setBackground(makeRoundedBg(Color.parseColor("#1A73E8"), dp(24), 0, 0));
+        } else {
+            statusTitle.setText("موقعي الحالي (الوضع العادي)");
+            statusTitle.setTextColor(Color.parseColor("#202124"));
+            info.setText("اضغط على أي مكان على الخريطة لتحديد موقع وهمي");
+            btn.setText("ابدأ الموقع الوهمي");
+            btn.setBackground(makeRoundedBg(Color.parseColor("#1A73E8"), dp(24), 0, 0));
+        }
+    }
+
+    private BitmapDrawable createGooglePinDrawable() {
+        int w = dp(34);
+        int h = dp(44);
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        float cx = w / 2f;
+        float r = w * 0.42f;
+        float cy = r + dp(2);
+
+        p.setColor(Color.parseColor("#EA4335"));
+        c.drawCircle(cx, cy, r, p);
+
+        Path tail = new Path();
+        tail.moveTo(cx - r * 0.85f, cy + r * 0.45f);
+        tail.lineTo(cx, h - dp(2));
+        tail.lineTo(cx + r * 0.85f, cy + r * 0.45f);
+        tail.close();
+        c.drawPath(tail, p);
+
+        p.setColor(Color.parseColor("#B31412"));
+        c.drawCircle(cx, cy, r * 0.36f, p);
+
+        return new BitmapDrawable(getResources(), bmp);
+    }
+
+    private GradientDrawable makeRoundedBg(int fillColor, int radius, int strokeColor, int strokeWidth) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fillColor);
+        d.setCornerRadius(radius);
+        if (strokeWidth > 0) d.setStroke(strokeWidth, strokeColor);
+        return d;
+    }
+
+    private GradientDrawable makeTopRoundedBg(int fillColor, int radius) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fillColor);
+        d.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0});
+        return d;
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (!MockService.isActive) {
+            enableRealLocationTracking();
         }
     }
 
@@ -377,11 +557,18 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         map.onResume();
+        syncWithServiceState();
+        if (!MockService.isActive && hasLocationPermission()) {
+            myLocationOverlay.enableMyLocation();
+        }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         map.onPause();
+        if (myLocationOverlay != null) {
+            myLocationOverlay.disableMyLocation();
+        }
     }
 }
