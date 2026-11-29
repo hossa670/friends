@@ -2,6 +2,7 @@ package com.example.fakeloc;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.AppOpsManager;
 import android.content.Context;
 import android.content.Intent;
@@ -16,6 +17,7 @@ import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.location.Location;
 import android.location.LocationManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
@@ -27,6 +29,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -57,16 +60,18 @@ public class MainActivity extends Activity {
     private Marker marker;
     private MyLocationNewOverlay myLocationOverlay;
     private GeoPoint sel = null;
-    private boolean satelliteMode = false;
+    private int currentLayerIndex = 0;
 
     private Button btn;
     private TextView statusTitle;
     private TextView info;
     private EditText searchBox;
-    private TextView layerBtn;
+    private ImageView layerBtn;
 
     private OnlineTileSourceBase googleNormal;
-    private OnlineTileSourceBase googleSatellite;
+    private OnlineTileSourceBase googleHybrid;
+    private OnlineTileSourceBase googleTraffic;
+    private OnlineTileSourceBase googleTerrain;
 
     @Override
     protected void onCreate(Bundle s) {
@@ -89,7 +94,9 @@ public class MainActivity extends Activity {
         requestNeededPermissions();
 
         googleNormal = createGoogleTileSource("GoogleMapsAR", "m");
-        googleSatellite = createGoogleTileSource("GoogleSatelliteAR", "y");
+        googleHybrid = createGoogleTileSource("GoogleHybridAR", "y");
+        googleTraffic = createGoogleTileSource("GoogleTrafficAR", "m,traffic");
+        googleTerrain = createGoogleTileSource("GoogleTerrainAR", "p");
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#F1F3F4"));
@@ -104,7 +111,7 @@ public class MainActivity extends Activity {
         map.getController().setCenter(new GeoPoint(30.0444, 31.2357));
         root.addView(map, new FrameLayout.LayoutParams(-1, -1));
 
-        // 2. الدائرة الزرقاء لمكانك الحقيقي (بدل المثلث الأبيض)
+        // 2. الدائرة الزرقاء لمكانك الحقيقي
         GpsMyLocationProvider provider = new GpsMyLocationProvider(this);
         provider.addLocationSource(LocationManager.NETWORK_PROVIDER);
         myLocationOverlay = new MyLocationNewOverlay(provider, map);
@@ -178,16 +185,14 @@ public class MainActivity extends Activity {
         searchLp.setMargins(dp(14), dp(14), dp(14), 0);
         root.addView(searchBar, searchLp);
 
-        // 5. زر الطبقات (عادي / قمر صناعي)
-        layerBtn = new TextView(this);
-        layerBtn.setText("قمر");
-        layerBtn.setGravity(Gravity.CENTER);
-        layerBtn.setTextColor(Color.parseColor("#3C4043"));
-        layerBtn.setTextSize(12);
-        layerBtn.setTypeface(null, Typeface.BOLD);
+        // 5. أيقونة الطبقات (زي خرائط جوجل - شوارع وبيوت وقمر صناعي)
+        layerBtn = new ImageView(this);
+        layerBtn.setImageBitmap(createLayersIconBitmap(Color.parseColor("#3C4043")));
+        layerBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        layerBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
         layerBtn.setBackground(makeRoundedBg(Color.WHITE, dp(24), Color.parseColor("#E0E0E0"), dp(1)));
         layerBtn.setElevation(dp(6));
-        layerBtn.setOnClickListener(v -> toggleMapLayer());
+        layerBtn.setOnClickListener(v -> showLayersMenu());
 
         FrameLayout.LayoutParams layerLp = new FrameLayout.LayoutParams(dp(48), dp(48));
         layerLp.gravity = Gravity.TOP | Gravity.END;
@@ -275,6 +280,56 @@ public class MainActivity extends Activity {
         };
     }
 
+    private void showLayersMenu() {
+        final String[] options = {
+                "عادي (شوارع)",
+                "قمر صناعي (بيوت وشوارع)",
+                "حركة المرور",
+                "تضاريس"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("نوع الخريطة")
+                .setSingleChoiceItems(options, currentLayerIndex, (dialog, which) -> {
+                    currentLayerIndex = which;
+                    if (which == 0) {
+                        map.setTileSource(googleNormal);
+                        layerBtn.setImageBitmap(createLayersIconBitmap(Color.parseColor("#3C4043")));
+                    } else if (which == 1) {
+                        map.setTileSource(googleHybrid);
+                        layerBtn.setImageBitmap(createLayersIconBitmap(Color.parseColor("#1A73E8")));
+                    } else if (which == 2) {
+                        map.setTileSource(googleTraffic);
+                        layerBtn.setImageBitmap(createLayersIconBitmap(Color.parseColor("#1A73E8")));
+                    } else {
+                        map.setTileSource(googleTerrain);
+                        layerBtn.setImageBitmap(createLayersIconBitmap(Color.parseColor("#1A73E8")));
+                    }
+                    map.invalidate();
+                    dialog.dismiss();
+                })
+                .setNeutralButton("عرض الشارع (Street View)", (d, w) -> openStreetView())
+                .setNegativeButton("إغلاق", null)
+                .show();
+    }
+
+    private void openStreetView() {
+        double lat = sel != null ? sel.getLatitude() : map.getMapCenter().getLatitude();
+        double lon = sel != null ? sel.getLongitude() : map.getMapCenter().getLongitude();
+        Uri uri = Uri.parse(String.format(Locale.US, "google.streetview:cbll=%f,%f", lat, lon));
+        Intent i = new Intent(Intent.ACTION_VIEW, uri);
+        i.setPackage("com.google.android.apps.maps");
+        try {
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                i.setPackage(null);
+                startActivity(i);
+            } catch (Exception ex) {
+                Toast.makeText(this, "تعذر فتح عرض الشارع على الجهاز", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
     private void requestNeededPermissions() {
         if (Build.VERSION.SDK_INT >= 23) {
             String[] perms = Build.VERSION.SDK_INT >= 33
@@ -349,13 +404,6 @@ public class MainActivity extends Activity {
         } else {
             Toast.makeText(this, "جاري تحديد موقعك الحقيقي...", Toast.LENGTH_SHORT).show();
         }
-    }
-
-    private void toggleMapLayer() {
-        satelliteMode = !satelliteMode;
-        map.setTileSource(satelliteMode ? googleSatellite : googleNormal);
-        layerBtn.setText(satelliteMode ? "عادي" : "قمر");
-        map.invalidate();
     }
 
     private void performSearch() {
@@ -505,6 +553,45 @@ public class MainActivity extends Activity {
             btn.setText("ابدأ الموقع الوهمي");
             btn.setBackground(makeRoundedBg(Color.parseColor("#1A73E8"), dp(24), 0, 0));
         }
+    }
+
+    // أيقونة الطبقات (المربعات اللي فوق بعض زي جوجل مابس)
+    private Bitmap createLayersIconBitmap(int color) {
+        int size = dp(28);
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(color);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(dp(2f));
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+
+        float cx = size / 2f;
+        float padX = dp(3f);
+
+        Path top = new Path();
+        top.moveTo(cx, dp(3f));
+        top.lineTo(size - padX, dp(9.5f));
+        top.lineTo(cx, dp(16f));
+        top.lineTo(padX, dp(9.5f));
+        top.close();
+        c.drawPath(top, p);
+
+        Path mid = new Path();
+        mid.moveTo(padX, dp(14.5f));
+        mid.lineTo(cx, dp(20.5f));
+        mid.lineTo(size - padX, dp(14.5f));
+        c.drawPath(mid, p);
+
+        Path bot = new Path();
+        bot.moveTo(padX, dp(19f));
+        bot.lineTo(cx, dp(25f));
+        bot.lineTo(size - padX, dp(19f));
+        c.drawPath(bot, p);
+
+        return bmp;
     }
 
     // دائرة زرقاء لمكانك الحقيقي زي خرائط جوجل
