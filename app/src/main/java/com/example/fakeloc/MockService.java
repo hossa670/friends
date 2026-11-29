@@ -119,4 +119,143 @@ public class MockService extends Service {
 
     private void startFg() {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (Build.VERSION.SDK_INT >=
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel ch = new NotificationChannel(
+                    CHANNEL_ID, "خدمة الخرائط", NotificationManager.IMPORTANCE_LOW);
+            nm.createNotificationChannel(ch);
+        }
+
+        Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent openPi = PendingIntent.getActivity(
+                this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        Intent stopIntent = new Intent(this, MockService.class);
+        stopIntent.setAction("STOP");
+        PendingIntent stopPi = PendingIntent.getService(
+                this, 1, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(this, CHANNEL_ID)
+                : new Notification.Builder(this);
+
+        String coords = String.format(Locale.US, "%.5f, %.5f", currentLat, currentLon);
+        Notification n = b.setContentTitle("الموقع الوهمي شغال")
+                .setContentText(coords)
+                .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                .setContentIntent(openPi)
+                .addAction(0, "إيقاف", stopPi)
+                .setOngoing(true)
+                .build();
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
+        } else {
+            startForeground(1, n);
+        }
+    }
+
+    private boolean setup() {
+        activeProviders.clear();
+        List<String> candidates = new ArrayList<>();
+        candidates.add(LocationManager.GPS_PROVIDER);
+        candidates.add(LocationManager.NETWORK_PROVIDER);
+        if (Build.VERSION.SDK_INT >= 31) {
+            candidates.add(LocationManager.FUSED_PROVIDER);
+        }
+
+        for (String p : candidates) {
+            try {
+                addProvider(p);
+                activeProviders.add(p);
+            } catch (SecurityException se) {
+                mainHandler.post(() -> Toast.makeText(
+                        this,
+                        "اختار تطبيق الخرائط في (تطبيق الموقع الوهمي) من خيارات المطور",
+                        Toast.LENGTH_LONG
+                ).show());
+                return false;
+            } catch (Exception ignored) {}
+        }
+
+        if (activeProviders.isEmpty()) {
+            mainHandler.post(() -> Toast.makeText(
+                    this,
+                    "تعذر تشغيل الموقع الوهمي، راجع خيارات المطور",
+                    Toast.LENGTH_LONG
+            ).show());
+            return false;
+        }
+        return true;
+    }
+
+    private void addProvider(String provider) {
+        try {
+            lm.removeTestProvider(provider);
+        } catch (Exception ignored) {}
+
+        if (Build.VERSION.SDK_INT >= 31) {
+            lm.addTestProvider(provider, false, false, false, false,
+                    true, true, true,
+                    ProviderProperties.POWER_USAGE_LOW,
+                    ProviderProperties.ACCURACY_FINE);
+        } else {
+            lm.addTestProvider(provider, false, false, false, false,
+                    true, true, true,
+                    Criteria.POWER_LOW, Criteria.ACCURACY_FINE);
+        }
+        lm.setTestProviderEnabled(provider, true);
+    }
+
+    private void push() {
+        for (String p : activeProviders) {
+            try {
+                Location l = new Location(p);
+                l.setLatitude(currentLat);
+                l.setLongitude(currentLon);
+                l.setAccuracy(3.0f);
+                l.setAltitude(15.0);
+                l.setSpeed(0.0f);
+                l.setBearing(0.0f);
+                l.setTime(System.currentTimeMillis());
+                l.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+                if (Build.VERSION.SDK_INT >= 26) {
+                    l.setVerticalAccuracyMeters(2.0f);
+                    l.setSpeedAccuracyMetersPerSecond(0.1f);
+                    l.setBearingAccuracyDegrees(0.1f);
+                }
+                lm.setTestProviderLocation(p, l);
+            } catch (IllegalArgumentException e) {
+                try {
+                    addProvider(p);
+                } catch (Exception ignored) {}
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void cleanup() {
+        isActive = false;
+        if (workerHandler != null) {
+            workerHandler.removeCallbacks(tick);
+        }
+        if (lm != null) {
+            for (String p : activeProviders) {
+                try {
+                    lm.setTestProviderEnabled(p, false);
+                    lm.removeTestProvider(p);
+                } catch (Exception ignored) {}
+            }
+        }
+        activeProviders.clear();
+        notifyUI();
+    }
+
+    @Override
+    public void onDestroy() {
+        cleanup();
+        if (workerThread != null) {
+            workerThread.quitSafely();
+        }
+        super.onDestroy();
+    }
+}
