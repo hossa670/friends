@@ -72,6 +72,10 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle s) {
         super.onCreate(s);
 
+        if (getActionBar() != null) {
+            getActionBar().hide();
+        }
+
         Configuration.getInstance().load(this, getSharedPreferences("osm", 0));
         Configuration.getInstance().setUserAgentValue("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36");
 
@@ -100,17 +104,22 @@ public class MainActivity extends Activity {
         map.getController().setCenter(new GeoPoint(30.0444, 31.2357));
         root.addView(map, new FrameLayout.LayoutParams(-1, -1));
 
-        // 2. النقطة الزرقاء لمكانك الحقيقي (تشتغل تلقائياً وقت ما الوهمي مقفول)
+        // 2. الدائرة الزرقاء لمكانك الحقيقي (بدل المثلث الأبيض)
         GpsMyLocationProvider provider = new GpsMyLocationProvider(this);
         provider.addLocationSource(LocationManager.NETWORK_PROVIDER);
         myLocationOverlay = new MyLocationNewOverlay(provider, map);
+        Bitmap blueDot = createBlueDotBitmap();
+        myLocationOverlay.setPersonIcon(blueDot);
+        myLocationOverlay.setDirectionArrow(blueDot, blueDot);
+        myLocationOverlay.setPersonAnchor(0.5f, 0.5f);
+        myLocationOverlay.setDirectionAnchor(0.5f, 0.5f);
         myLocationOverlay.setDrawAccuracyEnabled(true);
         map.getOverlays().add(myLocationOverlay);
 
-        // 3. دبوس اختيار الموقع الوهمي (شكل دبوس جوجل الأحمر)
+        // 3. العلامة الحمراء لتحديد الموقع الوهمي
         marker = new Marker(map);
         marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM);
-        marker.setIcon(createGooglePinDrawable());
+        marker.setIcon(createRedTrianglePinDrawable());
         marker.setEnabled(false);
 
         map.getOverlays().add(new MapEventsOverlay(new MapEventsReceiver() {
@@ -128,7 +137,7 @@ public class MainActivity extends Activity {
         }));
         map.getOverlays().add(marker);
 
-        // 4. شريط البحث العلوي (نفس تصميم شريط بحث خرائط جوجل)
+        // 4. شريط البحث العلوي
         LinearLayout searchBar = new LinearLayout(this);
         searchBar.setOrientation(LinearLayout.HORIZONTAL);
         searchBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -169,7 +178,7 @@ public class MainActivity extends Activity {
         searchLp.setMargins(dp(14), dp(14), dp(14), 0);
         root.addView(searchBar, searchLp);
 
-        // 5. زر الطبقات الدائري (خريطة عادية / قمر صناعي)
+        // 5. زر الطبقات (عادي / قمر صناعي)
         layerBtn = new TextView(this);
         layerBtn.setText("قمر");
         layerBtn.setGravity(Gravity.CENTER);
@@ -185,7 +194,7 @@ public class MainActivity extends Activity {
         layerLp.setMargins(0, dp(76), dp(14), 0);
         root.addView(layerBtn, layerLp);
 
-        // 6. زر "موقعي" الدائري (زي خرائط جوجل)
+        // 6. زر "موقعي" الدائري
         TextView myLocBtn = new TextView(this);
         myLocBtn.setText("◎");
         myLocBtn.setGravity(Gravity.CENTER);
@@ -200,7 +209,7 @@ public class MainActivity extends Activity {
         myLocLp.setMargins(0, 0, dp(14), dp(156));
         root.addView(myLocBtn, myLocLp);
 
-        // 7. الكارت السفلي (تصميم Bottom Sheet بتاع خرائط جوجل)
+        // 7. الكارت السفلي
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(18), dp(10), dp(18), dp(18));
@@ -356,7 +365,6 @@ public class MainActivity extends Activity {
         InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
         if (imm != null) imm.hideSoftInputFromWindow(searchBox.getWindowToken(), 0);
 
-        // محاولة قراءة إحداثيات مباشرة
         try {
             String[] a = q.split("[,،\\s]+");
             if (a.length >= 2) {
@@ -367,7 +375,6 @@ public class MainActivity extends Activity {
             }
         } catch (Exception ignored) {}
 
-        // البحث باسم المكان في الخلفية
         Toast.makeText(this, "جاري البحث...", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             try {
@@ -448,16 +455,11 @@ public class MainActivity extends Activity {
                 marker.setEnabled(true);
             }
             myLocationOverlay.disableFollowLocation();
+            myLocationOverlay.disableMyLocation();
+            map.invalidate();
             sendStart();
-            MockService.isActive = true;
-            MockService.currentLat = sel.getLatitude();
-            MockService.currentLon = sel.getLongitude();
-            updateBottomUI();
         } else {
-            Intent i = new Intent(this, MockService.class);
-            i.setAction("STOP");
-            startService(i);
-            MockService.isActive = false;
+            stopService(new Intent(this, MockService.class));
             sel = null;
             marker.setEnabled(false);
             map.invalidate();
@@ -470,10 +472,16 @@ public class MainActivity extends Activity {
         if (MockService.isActive) {
             sel = new GeoPoint(MockService.currentLat, MockService.currentLon);
             myLocationOverlay.disableFollowLocation();
+            myLocationOverlay.disableMyLocation();
             marker.setPosition(sel);
             marker.setEnabled(true);
             map.getController().setCenter(sel);
+        } else {
+            if (hasLocationPermission()) {
+                myLocationOverlay.enableMyLocation();
+            }
         }
+        map.invalidate();
         updateBottomUI();
     }
 
@@ -491,84 +499,4 @@ public class MainActivity extends Activity {
             btn.setText("ابدأ الموقع الوهمي");
             btn.setBackground(makeRoundedBg(Color.parseColor("#1A73E8"), dp(24), 0, 0));
         } else {
-            statusTitle.setText("موقعي الحالي (الوضع العادي)");
-            statusTitle.setTextColor(Color.parseColor("#202124"));
-            info.setText("اضغط على أي مكان على الخريطة لتحديد موقع وهمي");
-            btn.setText("ابدأ الموقع الوهمي");
-            btn.setBackground(makeRoundedBg(Color.parseColor("#1A73E8"), dp(24), 0, 0));
-        }
-    }
-
-    private BitmapDrawable createGooglePinDrawable() {
-        int w = dp(34);
-        int h = dp(44);
-        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(bmp);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-        float cx = w / 2f;
-        float r = w * 0.42f;
-        float cy = r + dp(2);
-
-        p.setColor(Color.parseColor("#EA4335"));
-        c.drawCircle(cx, cy, r, p);
-
-        Path tail = new Path();
-        tail.moveTo(cx - r * 0.85f, cy + r * 0.45f);
-        tail.lineTo(cx, h - dp(2));
-        tail.lineTo(cx + r * 0.85f, cy + r * 0.45f);
-        tail.close();
-        c.drawPath(tail, p);
-
-        p.setColor(Color.parseColor("#B31412"));
-        c.drawCircle(cx, cy, r * 0.36f, p);
-
-        return new BitmapDrawable(getResources(), bmp);
-    }
-
-    private GradientDrawable makeRoundedBg(int fillColor, int radius, int strokeColor, int strokeWidth) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(fillColor);
-        d.setCornerRadius(radius);
-        if (strokeWidth > 0) d.setStroke(strokeWidth, strokeColor);
-        return d;
-    }
-
-    private GradientDrawable makeTopRoundedBg(int fillColor, int radius) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(fillColor);
-        d.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0});
-        return d;
-    }
-
-    private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (!MockService.isActive) {
-            enableRealLocationTracking();
-        }
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        map.onResume();
-        syncWithServiceState();
-        if (!MockService.isActive && hasLocationPermission()) {
-            myLocationOverlay.enableMyLocation();
-        }
-    }
-
-    @Override
-    protected void onPause() {
-        super.onPause();
-        map.onPause();
-        if (myLocationOverlay != null) {
-            myLocationOverlay.disableMyLocation();
-        }
-    }
-}
+            statusTitle.setText("موقعي الحالي (الوضع العادي)")
