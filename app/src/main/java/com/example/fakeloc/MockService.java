@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.widget.Toast;
 
@@ -31,13 +32,15 @@ public class MockService extends Service {
     public static volatile double currentLon = 31.2357;
     public static volatile Runnable stateListener = null;
 
-    private static final String CHANNEL_ID = "fakeloc_v3";
+    private static final String CHANNEL_ID = "fakeloc_v4";
     private static final String PREFS = "mock_state";
+    private static final long PUSH_INTERVAL_MS = 250L;
 
     private LocationManager lm;
     private Handler mainHandler;
     private HandlerThread workerThread;
     private Handler workerHandler;
+    private PowerManager.WakeLock wakeLock;
     private final List<String> activeProviders = new ArrayList<>();
 
     private final Runnable tick = new Runnable() {
@@ -46,7 +49,7 @@ public class MockService extends Service {
             if (!isActive) return;
             push();
             if (workerHandler != null) {
-                workerHandler.postDelayed(this, 400);
+                workerHandler.postDelayed(this, PUSH_INTERVAL_MS);
             }
         }
     };
@@ -56,7 +59,7 @@ public class MockService extends Service {
         super.onCreate();
         lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
         mainHandler = new Handler(Looper.getMainLooper());
-        workerThread = new HandlerThread("MockLocWorker");
+        workerThread = new HandlerThread("MockLocWorker", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY);
         workerThread.start();
         workerHandler = new Handler(workerThread.getLooper());
     }
@@ -69,6 +72,7 @@ public class MockService extends Service {
     @Override
     public int onStartCommand(Intent i, int flags, int id) {
         if (i != null && "STOP".equals(i.getAction())) {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("running", false).apply();
             cleanup();
             stopForeground(true);
             stopSelf();
@@ -82,8 +86,13 @@ public class MockService extends Service {
             sp.edit()
                     .putString("lat", String.valueOf(currentLat))
                     .putString("lon", String.valueOf(currentLon))
+                    .putBoolean("running", true)
                     .apply();
         } else {
+            if (!sp.getBoolean("running", false)) {
+                stopSelf();
+                return START_NOT_STICKY;
+            }
             try {
                 currentLat = Double.parseDouble(sp.getString("lat", String.valueOf(currentLat)));
                 currentLon = Double.parseDouble(sp.getString("lon", String.valueOf(currentLon)));
@@ -91,9 +100,11 @@ public class MockService extends Service {
         }
 
         startFg();
+        acquireWakeLock();
 
         if (!isActive) {
             if (!setup()) {
+                sp.edit().putBoolean("running", false).apply();
                 cleanup();
                 stopForeground(true);
                 stopSelf();
@@ -103,11 +114,37 @@ public class MockService extends Service {
             workerHandler.removeCallbacks(tick);
             workerHandler.post(tick);
         } else {
+            // تحديث النقطة فوراً بدون حذف أو إعادة إنشاء الـ Provider
             workerHandler.post(this::push);
         }
 
         notifyUI();
-        return START_REDELIVER_INTENT;
+        return START_STICKY;
+    }
+
+    private void acquireWakeLock() {
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "fakeloc:MockWakeLock");
+                    wakeLock.setReferenceCounted(false);
+                }
+            }
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                wakeLock.acquire();
+            }
+        } catch (Exception ignored) {
+            // يعمل بأمان حتى لو لم تُضاف صلاحية WAKE_LOCK بعد
+        }
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Exception ignored) {}
     }
 
     private void notifyUI() {
@@ -140,7 +177,7 @@ public class MockService extends Service {
                 : new Notification.Builder(this);
 
         String coords = String.format(Locale.US, "%.5f, %.5f", currentLat, currentLon);
-        Notification n = b.setContentTitle("الموقع الوهمي شغال")
+        Notification n = b.setContentTitle("الموقع الوهمي شغال بثبات")
                 .setContentText(coords)
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .setContentIntent(openPi)
@@ -208,19 +245,22 @@ public class MockService extends Service {
     }
 
     private void push() {
+        long now = System.currentTimeMillis();
+        long elapsed = SystemClock.elapsedRealtimeNanos();
+
         for (String p : activeProviders) {
             try {
                 Location l = new Location(p);
                 l.setLatitude(currentLat);
                 l.setLongitude(currentLon);
-                l.setAccuracy(3.0f);
+                l.setAccuracy(1.0f);
                 l.setAltitude(15.0);
                 l.setSpeed(0.0f);
                 l.setBearing(0.0f);
-                l.setTime(System.currentTimeMillis());
-                l.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+                l.setTime(now);
+                l.setElapsedRealtimeNanos(elapsed);
                 if (Build.VERSION.SDK_INT >= 26) {
-                    l.setVerticalAccuracyMeters(2.0f);
+                    l.setVerticalAccuracyMeters(1.0f);
                     l.setSpeedAccuracyMetersPerSecond(0.1f);
                     l.setBearingAccuracyDegrees(0.1f);
                 }
@@ -247,6 +287,7 @@ public class MockService extends Service {
             }
         }
         activeProviders.clear();
+        releaseWakeLock();
         notifyUI();
     }
 
